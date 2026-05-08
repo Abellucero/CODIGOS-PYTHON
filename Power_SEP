@@ -1,0 +1,1537 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
+###############################################################################
+#                                                                             #
+# ANALIZADOR DE SISTEMAS ELÉCTRICOS DE POTENCIA                               #
+#                                                                             #
+# Suite de herramientas optimizada y rediseñada para el análisis de SEP.      #
+# Versión 2.0 (Python)                                                        #
+#                                                                             #
+###############################################################################
+
+import math
+import os
+import sys
+import time
+from typing import List, Tuple, Optional
+
+# -----------------------------------------------------------------------------
+# Constantes globales
+# -----------------------------------------------------------------------------
+PI = math.pi
+MAX_BUSES  = 30
+MAX_LINEAS = 80
+MAX_GEN    = 25
+MAX_TRAN   = 15
+MAX_EPUC_RESULTS = 50
+MAX_CASOS_FP = 100
+
+# -----------------------------------------------------------------------------
+# Clase para números complejos (simulando el registro TComplex)
+# -----------------------------------------------------------------------------
+class Complex:
+    def __init__(self, r: float = 0.0, i: float = 0.0):
+        self.r = r
+        self.i = i
+
+    def __add__(self, other: 'Complex') -> 'Complex':
+        return Complex(self.r + other.r, self.i + other.i)
+
+    def __sub__(self, other: 'Complex') -> 'Complex':
+        return Complex(self.r - other.r, self.i - other.i)
+
+    def __mul__(self, other: 'Complex') -> 'Complex':
+        return Complex(self.r * other.r - self.i * other.i,
+                       self.r * other.i + self.i * other.r)
+
+    def __truediv__(self, other: 'Complex') -> 'Complex':
+        denom = other.r ** 2 + other.i ** 2
+        if denom == 0:
+            return Complex(0.0, 0.0)
+        return Complex((self.r * other.r + self.i * other.i) / denom,
+                       (self.i * other.r - self.r * other.i) / denom)
+
+    def abs(self) -> float:
+        return math.sqrt(self.r ** 2 + self.i ** 2)
+
+    def angle_deg(self) -> float:
+        if self.r == 0:
+            if self.i > 0:
+                return 90.0
+            elif self.i < 0:
+                return -90.0
+            else:
+                return 0.0
+        ang_rad = math.atan(self.i / self.r)
+        if self.r < 0:
+            ang_rad += PI
+        return ang_rad * 180.0 / PI
+
+    def conj(self) -> 'Complex':
+        """Conjugado complejo."""
+        return Complex(self.r, -self.i)
+
+    def __str__(self):
+        if self.i >= 0:
+            return f"{self.r:.6f} + j{self.i:.6f}"
+        else:
+            return f"{self.r:.6f} - j{-self.i:.6f}"
+
+    def print_polar(self, dec: int = 2):
+        print(f"{self.abs():.{dec}f} < {self.angle_deg():.{dec}f} deg")
+
+# -----------------------------------------------------------------------------
+# Utilidades de interfaz de usuario (versión Python)
+# -----------------------------------------------------------------------------
+def clear_screen():
+    os.system('cls' if os.name == 'nt' else 'clear')
+
+def set_color(code: str):
+    sys.stdout.write(code)
+
+def reset_color():
+    set_color('\033[0m')
+
+def gotoxy(x: int, y: int):
+    sys.stdout.write(f"\033[{y};{x}H")
+    sys.stdout.flush()
+
+def draw_header(title: str):
+    clear_screen()
+    set_color('\033[33m')  # Amarillo
+    print('─' * 80)
+    print(f"{title:^80}")
+    print('─' * 80)
+    reset_color()
+    print()
+
+def draw_box(x1, y1, x2, y2):
+    width = x2 - x1 + 1
+    top = '╔' + '═' * (width - 2) + '╗'
+    bottom = '╚' + '═' * (width - 2) + '╝'
+    spacer = '║' + ' ' * (width - 2) + '║'
+    print(top)
+    for _ in range(y2 - y1 - 1):
+        print(spacer)
+    print(bottom)
+
+# -----------------------------------------------------------------------------
+# MÓDULO 1: Calculadora de Impedancias en Por Unidad (p.u.)
+# -----------------------------------------------------------------------------
+def run_per_unit_calculator():
+    resultados = [None] * MAX_EPUC_RESULTS
+    contador_resultados = 0
+    mva_base = 0.0
+    kv_base = 0.0
+    nombre_archivo = 'ResPU.txt'
+
+    def establecer_valores_base():
+        nonlocal mva_base, kv_base
+        clear_screen()
+        draw_header('Cálculo de Impedancias en Por Unidad (p.u.)')
+        print('--- ESTABLECER VALORES BASE DEL SISTEMA ---')
+        try:
+            mva_base = float(input('Ingrese la Potencia Base del Sistema (MVA): '))
+            kv_base = float(input('Ingrese el Voltaje Base del Sistema (kV): '))
+        except ValueError:
+            print("Error: valores no válidos.")
+            time.sleep(1)
+            return
+        print("\nValores base guardados correctamente.")
+        time.sleep(1.5)
+
+    def calcular_motor_generador():
+        nonlocal contador_resultados
+        clear_screen()
+        draw_header('Cálculo: Motores o Generadores (> 50 HP)')
+        try:
+            hp = float(input('Potencia del equipo (HP): '))
+            pf = float(input('Factor de Potencia (ej. 0.85): '))
+            eff = float(input('Eficiencia (ej. 0.9): '))
+            kv_eq = float(input('Voltaje del equipo (kV): '))
+            xd = float(input('Reactancia Subtransitoria (p.u. en su base): '))
+            xr_ratio = float(input('Relacion X/R: '))
+        except ValueError:
+            print("Error en los datos.")
+            input("Presione una tecla...")
+            return
+        mva_eq = (hp * 0.000746) / (eff * pf)
+        z_pu_own_mag = xd
+        angulo = math.atan(xr_ratio)
+        z_pu_r = z_pu_own_mag * math.cos(angulo) * (mva_base / mva_eq) * (kv_eq / kv_base) ** 2
+        z_pu_i = z_pu_own_mag * math.sin(angulo) * (mva_base / mva_eq) * (kv_eq / kv_base) ** 2
+        z_pu = Complex(z_pu_r, z_pu_i)
+        if contador_resultados < MAX_EPUC_RESULTS:
+            contador_resultados += 1
+            resultados[contador_resultados - 1] = {
+                'tipo': 'Motor/Generador >50HP',
+                'impedancia': z_pu
+            }
+            print("\nCálculo completado:")
+            print(f"Impedancia (p.u.): {z_pu}")
+            print("Resultado guardado.")
+        else:
+            print("Límite de resultados alcanzado.")
+        input("Presione una tecla...")
+
+    def calcular_motores_menores_50hp():
+        nonlocal contador_resultados
+        clear_screen()
+        draw_header('Cálculo: Motores Agrupados (< 50 HP)')
+        try:
+            hp_total = float(input('Suma de Potencia de los motores (HP Total): '))
+            pf = float(input('Factor de Potencia promedio: '))
+            eff = float(input('Eficiencia promedio: '))
+            kv_eq = float(input('Voltaje del grupo de motores (kV): '))
+            xd = float(input('Reactancia Subtransitoria promedio (p.u.): '))
+            xr_ratio = float(input('Relacion X/R promedio: '))
+        except ValueError:
+            print("Error en los datos.")
+            input("Presione una tecla...")
+            return
+        mva_eq = (hp_total * 0.000746) / (eff * pf)
+        z_pu_own_mag = xd
+        angulo = math.atan(xr_ratio)
+        z_pu_r = z_pu_own_mag * math.cos(angulo) * (mva_base / mva_eq) * (kv_eq / kv_base) ** 2
+        z_pu_i = z_pu_own_mag * math.sin(angulo) * (mva_base / mva_eq) * (kv_eq / kv_base) ** 2
+        z_pu = Complex(z_pu_r, z_pu_i)
+        if contador_resultados < MAX_EPUC_RESULTS:
+            contador_resultados += 1
+            resultados[contador_resultados - 1] = {
+                'tipo': 'Motores Agrupados <50HP',
+                'impedancia': z_pu
+            }
+            print("\nCálculo completado:")
+            print(f"Impedancia (p.u.): {z_pu}")
+            print("Resultado guardado.")
+        else:
+            print("Límite de resultados alcanzado.")
+        input("Presione una tecla...")
+
+    def calcular_transformador():
+        nonlocal contador_resultados
+        clear_screen()
+        draw_header('Cálculo: Transformadores')
+        try:
+            mva_eq = float(input('Potencia del transformador (MVA): '))
+            z_pct = float(input('Impedancia del transformador (%Z): '))
+            xr_ratio = float(input('Relacion X/R: '))
+        except ValueError:
+            print("Error en los datos.")
+            input("Presione una tecla...")
+            return
+        z_pu_own_mag = z_pct / 100.0
+        angulo = math.atan(xr_ratio)
+        z_pu_r = z_pu_own_mag * math.cos(angulo) * (mva_base / mva_eq)
+        z_pu_i = z_pu_own_mag * math.sin(angulo) * (mva_base / mva_eq)
+        z_pu = Complex(z_pu_r, z_pu_i)
+        if contador_resultados < MAX_EPUC_RESULTS:
+            contador_resultados += 1
+            resultados[contador_resultados - 1] = {
+                'tipo': 'Transformador',
+                'impedancia': z_pu
+            }
+            print("\nCálculo completado:")
+            print(f"Impedancia (p.u.): {z_pu}")
+            print("Resultado guardado.")
+        else:
+            print("Límite de resultados alcanzado.")
+        input("Presione una tecla...")
+
+    def calcular_cables():
+        nonlocal contador_resultados
+        clear_screen()
+        draw_header('Cálculo: Cables')
+        try:
+            r_km = float(input('Resistencia por km (Ohm/km): '))
+            x_km = float(input('Reactancia por km (Ohm/km): '))
+            longitud = float(input('Longitud del cable (km): '))
+            n_cond = int(input('Numero de conductores por fase: '))
+        except ValueError:
+            print("Error en los datos.")
+            input("Presione una tecla...")
+            return
+        zbase = (kv_base ** 2) / mva_base
+        z_pu = Complex((r_km * longitud / n_cond) / zbase,
+                       (x_km * longitud / n_cond) / zbase)
+        if contador_resultados < MAX_EPUC_RESULTS:
+            contador_resultados += 1
+            resultados[contador_resultados - 1] = {
+                'tipo': 'Cable de Potencia',
+                'impedancia': z_pu
+            }
+            print("\nCálculo completado:")
+            print(f"Impedancia (p.u.): {z_pu}")
+            print("Resultado guardado.")
+        else:
+            print("Límite de resultados alcanzado.")
+        input("Presione una tecla...")
+
+    def calcular_linea_simplificado():
+        nonlocal contador_resultados
+        clear_screen()
+        draw_header('Cálculo: Líneas de Transmisión (Simplificado)')
+        try:
+            r_ohm = float(input('Resistencia total de la línea (Ohm): '))
+            x_ohm = float(input('Reactancia total de la línea (Ohm): '))
+        except ValueError:
+            print("Error en los datos.")
+            input("Presione una tecla...")
+            return
+        zbase = (kv_base ** 2) / mva_base
+        z_pu = Complex(r_ohm / zbase, x_ohm / zbase)
+        if contador_resultados < MAX_EPUC_RESULTS:
+            contador_resultados += 1
+            resultados[contador_resultados - 1] = {
+                'tipo': 'Linea de Transmision',
+                'impedancia': z_pu
+            }
+            print("\nCálculo completado:")
+            print(f"Impedancia (p.u.): {z_pu}")
+            print("Resultado guardado.")
+        else:
+            print("Límite de resultados alcanzado.")
+        input("Presione una tecla...")
+
+    def calcular_acometida():
+        nonlocal contador_resultados
+        clear_screen()
+        draw_header('Cálculo: Acometida (Utilidad)')
+        try:
+            mva_scc = float(input('Potencia de Cortocircuito (MVA SCC): '))
+            xr_ratio = float(input('Relacion X/R en el punto: '))
+        except ValueError:
+            print("Error en los datos.")
+            input("Presione una tecla...")
+            return
+        z_pu_mag = mva_base / mva_scc
+        angulo = math.atan(xr_ratio)
+        z_pu = Complex(z_pu_mag * math.cos(angulo), z_pu_mag * math.sin(angulo))
+        if contador_resultados < MAX_EPUC_RESULTS:
+            contador_resultados += 1
+            resultados[contador_resultados - 1] = {
+                'tipo': 'Acometida (Utilidad)',
+                'impedancia': z_pu
+            }
+            print("\nCálculo completado:")
+            print(f"Impedancia (p.u.): {z_pu}")
+            print("Resultado guardado.")
+        else:
+            print("Límite de resultados alcanzado.")
+        input("Presione una tecla...")
+
+    def calcular_reactores():
+        nonlocal contador_resultados
+        clear_screen()
+        draw_header('Cálculo: Reactores')
+        try:
+            x_ohm = float(input('Reactancia del reactor (Ohms): '))
+        except ValueError:
+            print("Error en los datos.")
+            input("Presione una tecla...")
+            return
+        zbase = (kv_base ** 2) / mva_base
+        z_pu = Complex(0.0, x_ohm / zbase)
+        if contador_resultados < MAX_EPUC_RESULTS:
+            contador_resultados += 1
+            resultados[contador_resultados - 1] = {
+                'tipo': 'Reactor',
+                'impedancia': z_pu
+            }
+            print("\nCálculo completado:")
+            print(f"Impedancia (p.u.): {z_pu}")
+            print("Resultado guardado.")
+        else:
+            print("Límite de resultados alcanzado.")
+        input("Presione una tecla...")
+
+    def mostrar_resultados():
+        clear_screen()
+        draw_header('Resultados de Cálculos Almacenados')
+        print("No. | TIPO DE ELEMENTO                      | R (p.u.)     | I (p.u.)")
+        print("─" * 75)
+        if contador_resultados == 0:
+            print("No hay resultados para mostrar.")
+        else:
+            for i in range(contador_resultados):
+                r = resultados[i]
+                print(f"{i+1:3} | {r['tipo']:38} | {r['impedancia'].r:12.8f} | {r['impedancia'].i:12.8f}")
+        print("\nPresione cualquier tecla para continuar...")
+        input()
+
+    def guardar_resultados():
+        clear_screen()
+        draw_header('Guardar Resultados en Archivo')
+        if contador_resultados == 0:
+            print("No hay resultados para guardar.")
+        else:
+            with open(nombre_archivo, 'w') as arch:
+                arch.write('=' * 70 + '\n')
+                arch.write('        RESULTADOS DE CÁLCULO DE IMPEDANCIAS EN POR UNIDAD\n')
+                arch.write('=' * 70 + '\n')
+                arch.write(f'Valores Base: {mva_base:.2f} MVA, {kv_base:.2f} kV\n')
+                arch.write('─' * 70 + '\n\n')
+                arch.write('Elemento                                 |    R (p.u.) |    I (p.u.)\n')
+                arch.write('─' * 70 + '\n')
+                for i in range(contador_resultados):
+                    r = resultados[i]
+                    arch.write(f"{r['tipo']:39} | {r['impedancia'].r:12.8f} | {r['impedancia'].i:12.8f}\n")
+            print(f"Resultados guardados exitosamente en {nombre_archivo}.")
+        print("\nPresione cualquier tecla para continuar...")
+        input()
+
+    # Menú principal del módulo
+    while True:
+        clear_screen()
+        draw_header('Menú Principal de Cálculos P.U.')
+        print(f"     Valores Base -> MVA: {mva_base:.2f} | kV: {kv_base:.2f}")
+        print()
+        print(" B. Establecer Valores Base (MVA, kV)")
+        print("\n --- CALCULAR IMPEDANCIA DE: ---")
+        print(" 1. Motores o Generadores (> 50HP)")
+        print(" 2. Motores Agrupados (< 50HP)")
+        print(" 3. Transformadores")
+        print(" 4. Cables")
+        print(" 5. Líneas de Transmisión (Simplificado)")
+        print(" 6. Acometida (Utilidad)")
+        print(" 7. Reactores")
+        print("\n --- SALIDA DE DATOS ---")
+        print(" M. Mostrar Resultados en Pantalla")
+        print(" G. Guardar Resultados en Archivo")
+        print("\n S. Salir al Menú Principal")
+        opcion = input("Seleccione una opción: ").upper()
+        if opcion in '1234567' and mva_base == 0:
+            print("ERROR: Primero debe establecer los valores base (Opcion B).")
+            time.sleep(2)
+            continue
+        if opcion == 'B':
+            establecer_valores_base()
+        elif opcion == '1':
+            calcular_motor_generador()
+        elif opcion == '2':
+            calcular_motores_menores_50hp()
+        elif opcion == '3':
+            calcular_transformador()
+        elif opcion == '4':
+            calcular_cables()
+        elif opcion == '5':
+            calcular_linea_simplificado()
+        elif opcion == '6':
+            calcular_acometida()
+        elif opcion == '7':
+            calcular_reactores()
+        elif opcion == 'M':
+            mostrar_resultados()
+        elif opcion == 'G':
+            guardar_resultados()
+        elif opcion == 'S':
+            break
+        else:
+            print("Opción no válida. Intente de nuevo.")
+            time.sleep(1)
+
+# -----------------------------------------------------------------------------
+# MÓDULO 2: Calculadora de Números Complejos
+# -----------------------------------------------------------------------------
+def run_complex_calculator():
+    def leer_complejo(num):
+        print(f"Ingrese el Complejo #{num} (Forma a+bi)")
+        r = float(input("  Parte Real (a): "))
+        i = float(input("  Parte Imaginaria (b): "))
+        return Complex(r, i)
+
+    def mostrar_resultado(z):
+        set_color('\033[92m')  # Light green
+        print("─" * 40)
+        print("                RESULTADO:")
+        print("─" * 40)
+        reset_color()
+        print(" Forma Binomial: ", end='')
+        print(z, end='     ')
+        print(" Forma Polar   : ", end='')
+        z.print_polar(4)
+        print("─" * 40)
+        input("Presione una tecla para continuar...")
+
+    def sumar_n():
+        clear_screen()
+        draw_header('Suma de N Números Complejos')
+        n = int(input("Cuantos numeros desea sumar?: "))
+        resultado = Complex(0,0)
+        for i in range(1, n+1):
+            z = leer_complejo(i)
+            resultado += z
+        mostrar_resultado(resultado)
+
+    def restar_n():
+        clear_screen()
+        draw_header('Resta de N Números Complejos')
+        n = int(input("Cuantos numeros desea restar?: "))
+        if n > 0:
+            resultado = leer_complejo(1)
+            for i in range(2, n+1):
+                z = leer_complejo(i)
+                resultado -= z
+        else:
+            resultado = Complex(0,0)
+        mostrar_resultado(resultado)
+
+    def dividir_n():
+        clear_screen()
+        draw_header('División de N Números Complejos')
+        n = int(input("Cuantos numeros desea dividir?: "))
+        if n > 0:
+            resultado = leer_complejo(1)
+            for i in range(2, n+1):
+                z = leer_complejo(i)
+                resultado /= z
+        else:
+            resultado = Complex(0,0)
+        mostrar_resultado(resultado)
+
+    def z_equivalente():
+        clear_screen()
+        draw_header('Cálculo de Z-Equivalente (en Paralelo)')
+        n = int(input("Cuantas impedancias desea procesar?: "))
+        suma_recip = Complex(0,0)
+        for i in range(1, n+1):
+            z = leer_complejo(i)
+            suma_recip += Complex(1,0) / z
+        z_eq = Complex(1,0) / suma_recip if suma_recip.abs() > 1e-12 else Complex(0,0)
+        mostrar_resultado(z_eq)
+
+    def y_equivalente():
+        clear_screen()
+        draw_header('Cálculo de Y-Equivalente (Admitancia en Paralelo)')
+        n = int(input("Cuantas impedancias desea procesar?: "))
+        y_eq = Complex(0,0)
+        for i in range(1, n+1):
+            z = leer_complejo(i)
+            y_eq += Complex(1,0) / z
+        mostrar_resultado(y_eq)
+
+    while True:
+        clear_screen()
+        set_color('\033[37m')  # blanco
+        draw_box(20, 4, 62, 18)
+        set_color('\033[33m')  # amarillo
+        print("         CALCULADORA DE NÚMEROS COMPLEJOS")
+        set_color('\033[37m')
+        print("         1. Sumar N números complejos")
+        print("         2. Restar N números complejos")
+        print("         3. Dividir N números complejos")
+        print("         4. Calcular Z-Equivalente (Paralelo)")
+        print("         5. Calcular Y-Equivalente (Admitancia)")
+        print("         S. Salir al Menú Principal")
+        opcion = input("Elija una opción: ").upper()
+        if opcion == '1':
+            sumar_n()
+        elif opcion == '2':
+            restar_n()
+        elif opcion == '3':
+            dividir_n()
+        elif opcion == '4':
+            z_equivalente()
+        elif opcion == '5':
+            y_equivalente()
+        elif opcion == 'S':
+            break
+        else:
+            print("Opción inválida.")
+            time.sleep(1)
+
+# -----------------------------------------------------------------------------
+# MÓDULO 3: Analizador de Cortocircuito Trifásico (completo)
+# -----------------------------------------------------------------------------
+def run_short_circuit_analyzer():
+    """
+    Analizador de cortocircuito completo.
+    Lee las matrices Ybus por teclado, calcula Zbus (inversión LU),
+    y permite simular fallas trifásicas y monofásicas.
+    """
+    MaxN = 30
+    Epsilon = 1e-15
+
+    # Variables globales del módulo
+    Ybus_pos = [[Complex() for _ in range(MaxN+1)] for _ in range(MaxN+1)]
+    Ybus_neg = [[Complex() for _ in range(MaxN+1)] for _ in range(MaxN+1)]
+    Ybus_cero = [[Complex() for _ in range(MaxN+1)] for _ in range(MaxN+1)]
+    Zbus_pos = [[Complex() for _ in range(MaxN+1)] for _ in range(MaxN+1)]
+    Zbus_neg = [[Complex() for _ in range(MaxN+1)] for _ in range(MaxN+1)]
+    Zbus_cero = [[Complex() for _ in range(MaxN+1)] for _ in range(MaxN+1)]
+
+    N = 0
+    BaseMVA = 0.0
+    BaseKV = 0.0
+    DatosCargados = False
+    ZbusCalculadas = False
+
+    # Resultados de última falla
+    UltimoTipoFalla = ""
+    UltimoBusFalla = 0
+    UltimaCorrienteFalla = Complex()
+    UltimosVoltajesPostFalla = [Complex() for _ in range(MaxN+1)]
+    ResultadosListosParaGuardar = False
+
+    # Funciones de aritmética compleja internas (duplicadas por claridad)
+    def Cplx(r, i): return Complex(r, i)
+    C_Add = lambda a,b: a+b
+    C_Sub = lambda a,b: a-b
+    C_Mul = lambda a,b: a*b
+    C_Div = lambda a,b: a/b
+    C_Abs = lambda a: a.abs()
+    C_Angle_Deg = lambda a: a.angle_deg()
+
+    def imprimir_complejo(c, dec):
+        signo = '+' if c.i >= 0 else '-'
+        print(f"{c.r:.{dec}f} {signo} j{abs(c.i):.{dec}f}", end='')
+
+    def imprimir_complejo_polar(c, dec):
+        print(f"{C_Abs(c):.{dec}f} < {C_Angle_Deg(c):.{dec}f} deg", end='')
+
+    # Factorización LU con pivoteo parcial
+    def lu_decomposition(A, pVec, dim):
+        """PA = LU, A es destruida y almacena L+U. Retorna True si éxito."""
+        for i in range(1, dim+1):
+            pVec[i] = i
+        sign = 1.0
+        for k in range(1, dim+1):
+            maxVal = 0.0
+            pivotRow = k
+            for i in range(k, dim+1):
+                if C_Abs(A[i][k]) > maxVal:
+                    maxVal = C_Abs(A[i][k])
+                    pivotRow = i
+            if maxVal < Epsilon:
+                return False, 0.0
+            if pivotRow != k:
+                # Swap rows en A
+                A[k], A[pivotRow] = A[pivotRow], A[k]
+                pVec[k], pVec[pivotRow] = pVec[pivotRow], pVec[k]
+                sign = -sign
+            for i in range(k+1, dim+1):
+                factor = C_Div(A[i][k], A[k][k])
+                A[i][k] = factor
+                for j in range(k+1, dim+1):
+                    A[i][j] = C_Sub(A[i][j], C_Mul(factor, A[k][j]))
+        return True, sign
+
+    def forward_substitution(LU, b_perm, y, dim):
+        for i in range(1, dim+1):
+            suma = Cplx(0,0)
+            for j in range(1, i):
+                suma = C_Add(suma, C_Mul(LU[i][j], y[j]))
+            y[i] = C_Sub(b_perm[i], suma)
+
+    def backward_substitution(LU, y, x_sol, dim):
+        for i in range(dim, 0, -1):
+            suma = Cplx(0,0)
+            for j in range(i+1, dim+1):
+                suma = C_Add(suma, C_Mul(LU[i][j], x_sol[j]))
+            x_sol[i] = C_Div(C_Sub(y[i], suma), LU[i][i])
+
+    def invert_matrix(A_orig, A_inv, dim):
+        """A_inv = A_orig^{-1}. Retorna True si éxito."""
+        LU = [[A_orig[i][j] for j in range(dim+1)] for i in range(dim+1)]
+        pVec = [0] * (dim+1)
+        ok, _ = lu_decomposition(LU, pVec, dim)
+        if not ok:
+            return False
+        for j in range(1, dim+1):
+            identity_col = [Cplx(0,0)] * (dim+1)
+            identity_col[j] = Cplx(1,0)
+            perm_identity = [identity_col[pVec[k]] for k in range(1, dim+1)]
+            y = [Cplx(0,0)] * (dim+1)
+            forward_substitution(LU, [Cplx(0,0)] + perm_identity, y, dim)
+            inv_col = [Cplx(0,0)] * (dim+1)
+            backward_substitution(LU, y, inv_col, dim)
+            for i in range(1, dim+1):
+                A_inv[i][j] = inv_col[i]
+        return True
+
+    def inicializar():
+        nonlocal DatosCargados, ZbusCalculadas, ResultadosListosParaGuardar
+        DatosCargados = False
+        ZbusCalculadas = False
+        ResultadosListosParaGuardar = False
+
+    def cargar_matrices_ybus():
+        nonlocal N, DatosCargados, ZbusCalculadas
+        clear_screen()
+        print("--- CARGA DE DATOS DEL SISTEMA ---")
+        N = int(input(f"Ingrese la dimensión del sistema (máx {MaxN}): "))
+        if N <= 0 or N > MaxN:
+            print("Dimensión inválida.")
+            return
+        print("Ingrese elementos de Ybus+ (parte real, parte imag):")
+        for i in range(1, N+1):
+            for j in range(1, N+1):
+                vals = input(f"Y_pos[{i},{j}]: ").split()
+                Ybus_pos[i][j] = Complex(float(vals[0]), float(vals[1]))
+        # Secuencia negativa igual
+        for i in range(1, N+1):
+            for j in range(1, N+1):
+                Ybus_neg[i][j] = Ybus_pos[i][j]
+        print("Ybus- asumida igual. Ingrese Ybus_0:")
+        for i in range(1, N+1):
+            for j in range(1, N+1):
+                vals = input(f"Y_cero[{i},{j}]: ").split()
+                Ybus_cero[i][j] = Complex(float(vals[0]), float(vals[1]))
+        DatosCargados = True
+        ZbusCalculadas = False
+        print("Datos cargados exitosamente.")
+        input("Presione una tecla...")
+
+    def calcular_matrices_zbus():
+        nonlocal ZbusCalculadas
+        if not DatosCargados:
+            print("Primero cargue los datos.")
+            input("Presione una tecla...")
+            return
+        print("Calculando Zbus positiva...")
+        ok = invert_matrix(Ybus_pos, Zbus_pos, N)
+        if not ok:
+            print("Matriz singular.")
+            input("..."); return
+        ok = invert_matrix(Ybus_neg, Zbus_neg, N)
+        if not ok:
+            print("Error en Zbus-")
+            input("..."); return
+        ok = invert_matrix(Ybus_cero, Zbus_cero, N)
+        if not ok:
+            print("Error en Zbus0")
+            input("..."); return
+        ZbusCalculadas = True
+        print("Zbus calculadas.")
+        input("Presione una tecla...")
+
+    def falla_trifasica():
+        nonlocal UltimaCorrienteFalla, UltimoBusFalla, UltimoTipoFalla, ResultadosListosParaGuardar
+        if not ZbusCalculadas:
+            print("Calcule Zbus primero.")
+            input("..."); return
+        bus = int(input(f"Bus a fallar (1-{N}): "))
+        if bus < 1 or bus > N: return
+        Vf_pre = Complex(1.0, 0.0)
+        Zkk = Zbus_pos[bus][bus]
+        If_3ph = Vf_pre / Zkk
+        UltimaCorrienteFalla = If_3ph
+        UltimoBusFalla = bus
+        UltimoTipoFalla = 'Trifasica Simetrica'
+        clear_screen()
+        print(f"--- Falla Trifasica en Bus {bus} ---")
+        print("Corriente de falla (p.u.): ", end='')
+        imprimir_complejo_polar(If_3ph, 4)
+        print()
+        # Voltajes post-falla
+        for i in range(1, N+1):
+            volt = Vf_pre - Zbus_pos[i][bus] * If_3ph
+            UltimosVoltajesPostFalla[i] = volt
+            print(f"  Bus {i}: ", end='')
+            imprimir_complejo_polar(volt, 4)
+            print()
+        ResultadosListosParaGuardar = True
+        input("Presione una tecla...")
+
+    def falla_linea_tierra():
+        nonlocal UltimaCorrienteFalla, UltimoBusFalla, UltimoTipoFalla, ResultadosListosParaGuardar
+        if not ZbusCalculadas:
+            print("Calcule Zbus primero.")
+            input("..."); return
+        bus = int(input(f"Bus a fallar (1-{N}): "))
+        if bus < 1 or bus > N: return
+        Vf_pre = Complex(1.0, 0.0)
+        Z1 = Zbus_pos[bus][bus]
+        Z2 = Zbus_neg[bus][bus]
+        Z0 = Zbus_cero[bus][bus]
+        Ztotal = Z1 + Z2 + Z0
+        Ia1 = Vf_pre / Ztotal
+        Ia0 = Ia1
+        If_LG = Complex(3,0) * Ia0
+        UltimaCorrienteFalla = If_LG
+        UltimoBusFalla = bus
+        UltimoTipoFalla = 'Linea a Tierra'
+        clear_screen()
+        print(f"--- Falla Linea-Tierra en Bus {bus} ---")
+        print("Corriente fase A (p.u.): ", end='')
+        imprimir_complejo_polar(If_LG, 4); print()
+        # Voltajes post-falla
+        for i in range(1, N+1):
+            Vi1 = Vf_pre - Zbus_pos[i][bus] * Ia1
+            Vi2 = Complex(-1,0) * Zbus_neg[i][bus] * Ia1
+            Vi0 = Complex(-1,0) * Zbus_cero[i][bus] * Ia0
+            Via = Vi1 + Vi2 + Vi0
+            UltimosVoltajesPostFalla[i] = Via
+            print(f"  Bus {i}: ", end='')
+            imprimir_complejo_polar(Via, 4); print()
+        ResultadosListosParaGuardar = True
+        input("Presione una tecla...")
+
+    def guardar_ultimo_resultado():
+        if not ResultadosListosParaGuardar:
+            print("No hay resultados.")
+            input("..."); return
+        nombre = input("Nombre del archivo: ")
+        with open(nombre, 'w') as f:
+            f.write("REPORTE DE CORTOCIRCUITO\n")
+            f.write(f"Tipo: {UltimoTipoFalla}\n")
+            f.write(f"Bus: {UltimoBusFalla}\n")
+            f.write("Corriente (p.u.):\n")
+            f.write(f"  {C_Abs(UltimaCorrienteFalla):.5f} < {C_Angle_Deg(UltimaCorrienteFalla):.2f} deg\n")
+            f.write("Voltajes post-falla:\n")
+            for i in range(1, N+1):
+                v = UltimosVoltajesPostFalla[i]
+                f.write(f"  Bus {i}: {C_Abs(v):.5f} /_ {C_Angle_Deg(v):.2f} deg\n")
+        print("Guardado.")
+        input("...")
+
+    inicializar()
+    while True:
+        clear_screen()
+        print("ANALIZADOR DE CORTOCIRCUITO")
+        print("1. Cargar Datos del Sistema (Ybus)")
+        print("2. Calcular Matrices Zbus")
+        print("3. Simular Falla Trifásica")
+        print("4. Simular Falla Línea-Tierra")
+        print("5. Guardar Último Resultado")
+        print("0. Salir")
+        op = input("Seleccione: ")
+        if op == '1':
+            cargar_matrices_ybus()
+        elif op == '2':
+            calcular_matrices_zbus()
+        elif op == '3':
+            falla_trifasica()
+        elif op == '4':
+            falla_linea_tierra()
+        elif op == '5':
+            guardar_ultimo_resultado()
+        elif op == '0':
+            break
+        else:
+            print("Opción inválida.")
+            time.sleep(1)
+
+# -----------------------------------------------------------------------------
+# MÓDULO 4: Analizador de Flujo de Potencia (Newton‑Raphson)
+# -----------------------------------------------------------------------------
+def run_power_flow_analyzer():
+    """
+    Flujo de potencia por Newton‑Raphson.
+    Lee archivo .dat, resuelve, permite modificar y exportar resultados.
+    """
+    # NUEVO: Letrero de presentación del módulo
+    def display_module_banner():
+        clear_screen()
+        print("# -----------------------------------------------------------------------------")
+        print("# MÓDULO 4: Analizador de Flujos de Potencia (Newton-Raphson)")
+        print("# -----------------------------------------------------------------------------")
+        time.sleep(1.5)
+
+    maxbus = 25
+    maxline = 80
+    maxgen = 20
+    maxtran = 10
+    maxiter_newton = 30
+    max_mismatch_newton = 0.00001
+
+    # Variables del sistema (1‑indexadas)
+    numbuses = 0
+    numgen = 0
+    numlines = 0
+    numtran = 0
+    swingbus = 0
+    potbase = 0.0
+    iter_count = 0
+    no_var_limiting = True
+
+    # Títulos del archivo
+    title1 = ""
+    title2 = ""
+
+    # Vectores
+    pload = [0.0] * (maxbus + 1)
+    qload = [0.0] * (maxbus + 1)
+    volt_low_limit = [0.0] * (maxbus + 1)
+    volt_high_limit = [0.0] * (maxbus + 1)
+    volt_base = [0.0] * (maxbus + 1)
+    amp_base = [0.0] * (maxbus + 1)
+    busname = [''] * (maxbus + 1)
+    bustype = ['load'] * (maxbus + 1)  # 'load','gen_reg','gen_highvar','gen_lowvar','swing'
+
+    # Generadores
+    genbusno = [0] * (maxgen + 1)
+    pgen = [0.0] * (maxgen + 1)
+    vsched = [0.0] * (maxgen + 1)
+    qmax = [0.0] * (maxgen + 1)
+    qmin = [0.0] * (maxgen + 1)
+
+    # Líneas
+    frombus = [0] * (maxline + 1)
+    tobus = [0] * (maxline + 1)
+    r = [0.0] * (maxline + 1)
+    x = [0.0] * (maxline + 1)
+    bcap = [0.0] * (maxline + 1)
+    linelimit = [0.0] * (maxline + 1)
+    linetype = [''] * (maxline + 1)
+    tran_pointer = [0] * (maxline + 1)
+    tapbus = [0] * (maxtran + 1)
+    nontapbus = [0] * (maxtran + 1)
+    tapratio = [0.0] * (maxtran + 1)
+
+    # Estado de la red
+    Y = [[Complex() for _ in range(maxbus + 1)] for _ in range(maxbus + 1)]
+    ec = [Complex() for _ in range(maxbus + 1)]        # voltajes en cartesiano
+    ep_m = [1.0] * (maxbus + 1)                         # magnitud del voltaje
+    ep_a = [0.0] * (maxbus + 1)                         # ángulo del voltaje (rad)
+    p_sched_inj = [0.0] * (maxbus + 1)
+    q_sched_inj = [0.0] * (maxbus + 1)
+    p_net_inj = [0.0] * (maxbus + 1)
+    q_net_inj = [0.0] * (maxbus + 1)
+    qgen = [0.0] * (maxgen + 1)
+
+    # Jacobiano y vectores de error
+    cn = [Complex() for _ in range(maxbus + 1)]
+    delp = [0.0] * (maxbus + 1)
+    delq = [0.0] * (maxbus + 1)
+    dele = [0.0] * (maxbus + 1)
+    delang = [0.0] * (maxbus + 1)
+    dpdt = [[0.0] * (maxbus + 1) for _ in range(maxbus + 1)]
+    dpde = [[0.0] * (maxbus + 1) for _ in range(maxbus + 1)]
+    dqdt = [[0.0] * (maxbus + 1) for _ in range(maxbus + 1)]
+    dqde = [[0.0] * (maxbus + 1) for _ in range(maxbus + 1)]
+
+    # -------------------------------------------------------------------------
+    # Carga de datos desde archivo .dat
+    # -------------------------------------------------------------------------
+    def datainput():
+        nonlocal numbuses, numgen, numlines, numtran, swingbus, potbase, iter_count
+        nonlocal title1, title2
+        clear_screen()
+        print("Analizador de Flujo de Potencia")
+        filename = input("Archivo de DATOS (\" \".dat): ")
+        try:
+            with open(filename, 'r') as f:
+                lines = f.readlines()
+        except FileNotFoundError:
+            print("Archivo no encontrado.")
+            time.sleep(1)
+            return
+        lines = [line.strip() for line in lines if line.strip() != '']
+        if len(lines) < 12:
+            print("Archivo incompleto.")
+            time.sleep(1)
+            return
+        idx = 0
+        # Títulos iniciales (se guardan)
+        title1 = lines[0]; title2 = lines[1]; title3 = lines[2]
+        # Número de buses (línea 3)
+        numbuses = int(lines[3])
+        idx = 4
+        # Número de generadores (línea 5)
+        numgen = int(lines[5])
+        idx = 6
+        # Número de líneas (línea 7)
+        numlines = int(lines[7])
+        idx = 8
+        # Bus swing (línea 9)
+        swingbus = int(lines[9])
+        idx = 10
+        # Potencia base (línea 11)
+        potbase = float(lines[11])
+        idx = 12
+        # Saltar dos líneas de cabecera de buses
+        idx += 2
+        # Datos de buses
+        for i in range(1, numbuses + 1):
+            parts = lines[idx].split()
+            busno = int(parts[0])
+            busname[busno] = parts[1]
+            pload[busno] = float(parts[2])
+            qload[busno] = float(parts[3])
+            volt_low_limit[busno] = float(parts[4])
+            volt_high_limit[busno] = float(parts[5])
+            volt_base[busno] = float(parts[6])
+            amp_base[busno] = float(parts[7])
+            idx += 1
+        # Saltar dos líneas de cabecera de generadores
+        idx += 2
+        # Datos de generadores
+        for i in range(1, numgen + 1):
+            parts = lines[idx].split()
+            genbusno[i] = int(parts[0])
+            pgen[i] = float(parts[1])
+            vsched[i] = float(parts[2])
+            qmax[i] = float(parts[3])
+            qmin[i] = float(parts[4])
+            idx += 1
+        # Saltar dos líneas de cabecera de líneas
+        idx += 2
+        # Datos de líneas
+        for i in range(1, numlines + 1):
+            parts = lines[idx].split()
+            frombus[i] = int(parts[0])
+            tobus[i] = int(parts[1])
+            r[i] = float(parts[2])
+            x[i] = float(parts[3])
+            bcap[i] = float(parts[4])
+            idx += 1
+
+        # Inicializar estado
+        for i in range(1, numbuses + 1):
+            p_sched_inj[i] = -pload[i]
+            q_sched_inj[i] = -qload[i]
+            ep_m[i] = 1.0
+            ep_a[i] = 0.0
+            ec[i] = Complex(1.0, 0.0)
+            bustype[i] = 'load'
+        for i in range(1, numgen + 1):
+            bus = genbusno[i]
+            p_sched_inj[bus] += pgen[i]
+            bustype[bus] = 'gen_reg'
+            ep_m[bus] = vsched[i]
+            ec[bus] = Complex(vsched[i], 0.0)
+        bustype[swingbus] = 'swing'
+
+        # Construir Ybus
+        for i in range(1, maxbus + 1):
+            for j in range(1, maxbus + 1):
+                Y[i][j] = Complex(0, 0)
+        for k in range(1, numlines + 1):
+            if tobus[k] > frombus[k]:
+                z = r[k] ** 2 + x[k] ** 2
+                gline = r[k] / z
+                bline = -x[k] / z
+                i = frombus[k]
+                j = tobus[k]
+                Y[i][j] = Y[i][j] - Complex(gline, bline)
+                Y[j][i] = Y[j][i] - Complex(gline, bline)
+                Y[i][i] = Y[i][i] + Complex(gline, bline + bcap[k])
+                Y[j][j] = Y[j][j] + Complex(gline, bline + bcap[k])
+        print("Datos cargados y Ybus construida.")
+        time.sleep(1)
+
+    # -------------------------------------------------------------------------
+    # Verificación de límites de reactiva de generadores (check_gen_vars)
+    # -------------------------------------------------------------------------
+    def check_gen_vars():
+        nonlocal no_var_limiting
+        no_var_limiting = True
+        for i in range(1, numgen + 1):
+            bus = genbusno[i]
+            if bustype[bus] != 'swing':
+                qgen[i] = q_net_inj[bus] + qload[bus]
+                if qgen[i] > qmax[i]:
+                    q_sched_inj[bus] = qmax[i] - qload[bus]
+                    if bustype[bus] != 'gen_highvar':
+                        no_var_limiting = False
+                        print(f"Generador {i} en límite máximo de VARs")
+                        bustype[bus] = 'gen_highvar'
+                elif qgen[i] < qmin[i]:
+                    q_sched_inj[bus] = qmin[i] - qload[bus]
+                    if bustype[bus] != 'gen_lowvar':
+                        no_var_limiting = False
+                        print(f"Generador {i} en límite mínimo de VARs")
+                        bustype[bus] = 'gen_lowvar'
+                else:
+                    bustype[bus] = 'gen_reg'
+
+    # -------------------------------------------------------------------------
+    # Algoritmo Newton‑Raphson (traducción exacta del original)
+    # -------------------------------------------------------------------------
+    def newton_solution():
+        nonlocal iter_count, no_var_limiting
+        clear_screen()
+        iter_count = 0
+        while True:
+            iter_count += 1
+            p_max_mismatch = 0.0
+            q_max_mismatch = 0.0
+
+            # Construcción del Jacobiano y cálculo de potencias netas
+            for i in range(1, numbuses + 1):
+                cn[i] = Complex(0, 0)
+                delp[i] = 0.0
+                delq[i] = 0.0
+                dele[i] = 0.0
+                delang[i] = 0.0
+                for j in range(1, numbuses + 1):
+                    dpdt[i][j] = 0.0
+                    dpde[i][j] = 0.0
+                    dqdt[i][j] = 0.0
+                    dqde[i][j] = 0.0
+                    if i != j:
+                        if (Y[i][j].r != 0.0) or (Y[i][j].i != 0.0):
+                            ak = ec[j].r * Y[i][j].r - ec[j].i * Y[i][j].i
+                            bk = ec[j].r * Y[i][j].i + ec[j].i * Y[i][j].r
+                            cn[i] = cn[i] + Complex(ak, bk)
+                            # Casos según bustype[i]
+                            if bustype[i] in ('load', 'gen_highvar', 'gen_lowvar'):
+                                if bustype[j] in ('load', 'gen_highvar', 'gen_lowvar'):
+                                    dpdt[i][j] = ak * ec[i].i - bk * ec[i].r
+                                    dpde[i][j] = ak * ec[i].r + bk * ec[i].i
+                                    dqdt[i][j] = -(ak * ec[i].r + bk * ec[i].i)
+                                    dqde[i][j] = ak * ec[i].i - bk * ec[i].r
+                                elif bustype[j] == 'gen_reg':
+                                    dpdt[i][j] = ak * ec[i].i - bk * ec[i].r
+                                    dqdt[i][j] = -(ak * ec[i].r + bk * ec[i].i)
+                            elif bustype[i] == 'gen_reg':
+                                if bustype[j] in ('load', 'gen_highvar', 'gen_lowvar'):
+                                    dpdt[i][j] = ak * ec[i].i - bk * ec[i].r
+                                    dpde[i][j] = ak * ec[i].r + bk * ec[i].i
+                                elif bustype[j] == 'gen_reg':
+                                    dpdt[i][j] = ak * ec[i].i - bk * ec[i].r
+                    else:  # i == j
+                        cn[i] = cn[i] + Complex(ec[i].r * Y[i][i].r - ec[i].i * Y[i][i].i,
+                                                ec[i].r * Y[i][i].i + ec[i].i * Y[i][i].r)
+
+                # Potencias netas inyectadas
+                p_net_inj[i] = ec[i].r * cn[i].r + ec[i].i * cn[i].i
+                q_net_inj[i] = ec[i].i * cn[i].r - ec[i].r * cn[i].i
+
+                # Errores y elementos diagonales del jacobiano
+                if bustype[i] in ('load', 'gen_highvar', 'gen_lowvar'):
+                    delp[i] = p_sched_inj[i] - p_net_inj[i]
+                    delq[i] = q_sched_inj[i] - q_net_inj[i]
+                    if abs(delp[i]) > p_max_mismatch:
+                        p_max_mismatch = abs(delp[i])
+                    if abs(delq[i]) > q_max_mismatch:
+                        q_max_mismatch = abs(delq[i])
+                    em2 = ep_m[i] * ep_m[i]
+                    dpdt[i][i] = -q_net_inj[i] - Y[i][i].i * em2
+                    dpde[i][i] =  p_net_inj[i] + Y[i][i].r * em2
+                    dqdt[i][i] =  p_net_inj[i] - Y[i][i].r * em2
+                    dqde[i][i] =  q_net_inj[i] - Y[i][i].i * em2
+                elif bustype[i] == 'gen_reg':
+                    delp[i] = p_sched_inj[i] - p_net_inj[i]
+                    if abs(delp[i]) > p_max_mismatch:
+                        p_max_mismatch = abs(delp[i])
+                    em2 = ep_m[i] * ep_m[i]
+                    dpdt[i][i] = -q_net_inj[i] - Y[i][i].i * em2
+
+            # Mostrar progreso
+            print(f"Iteración {iter_count}: max(|ΔP|) = {p_max_mismatch:.6f}, max(|ΔQ|) = {q_max_mismatch:.6f}")
+
+            # Si ya convergió, omitir la factorización (pero más tarde se verificarán límites)
+            if not (p_max_mismatch < max_mismatch_newton and q_max_mismatch < max_mismatch_newton):
+                clear_screen()
+
+                # Factorización del Jacobiano y eliminación hacia adelante
+                for i in range(1, numbuses + 1):
+                    if bustype[i] in ('load', 'gen_reg', 'gen_highvar', 'gen_lowvar'):
+                        for j in range(1, numbuses + 1):
+                            if j == i:
+                                if bustype[i] in ('load', 'gen_highvar', 'gen_lowvar'):
+                                    detd = dpdt[i][i] * dqde[i][i] - dqdt[i][i] * dpde[i][i]
+                                    d11 =  dqde[i][i] / detd
+                                    d12 = -dpde[i][i] / detd
+                                    d21 = -dqdt[i][i] / detd
+                                    d22 =  dpdt[i][i] / detd
+                                else:
+                                    d11 = 1.0 / dpdt[i][i]
+                                    d12 = 0.0
+                                    d21 = 0.0
+                                    d22 = 0.0
+                                temp_delp = d11 * delp[i] + d12 * delq[i]
+                                temp_delq = d21 * delp[i] + d22 * delq[i]
+                                delp[i] = temp_delp
+                                delq[i] = temp_delq
+                                for k in range(i, numbuses + 1):
+                                    temp_dpdt = d11 * dpdt[i][k] + d12 * dqdt[i][k]
+                                    temp_dpde = d11 * dpde[i][k] + d12 * dqde[i][k]
+                                    temp_dqdt = d21 * dpdt[i][k] + d22 * dqdt[i][k]
+                                    temp_dqde = d21 * dpde[i][k] + d22 * dqde[i][k]
+                                    dpdt[i][k] = temp_dpdt
+                                    dpde[i][k] = temp_dpde
+                                    dqdt[i][k] = temp_dqdt
+                                    dqde[i][k] = temp_dqde
+                            elif j < i:
+                                if (abs(dpdt[i][j]) + abs(dqdt[i][j]) + abs(dqde[i][j])) > 0.0:
+                                    temp_dpdt = dpdt[i][j]
+                                    temp_dpde = dpde[i][j]
+                                    temp_dqdt = dqdt[i][j]
+                                    temp_dqde = dqde[i][j]
+                                    delp[i] -= (temp_dpdt * delp[j] + temp_dpde * delq[j])
+                                    delq[i] -= (temp_dqdt * delp[j] + temp_dqde * delq[j])
+                                    for k in range(j, numbuses + 1):
+                                        dpdt[i][k] -= (temp_dpdt * dpdt[j][k] + temp_dpde * dqdt[j][k])
+                                        dpde[i][k] -= (temp_dpdt * dpde[j][k] + temp_dpde * dqde[j][k])
+                                        dqdt[i][k] -= (temp_dqdt * dpdt[j][k] + temp_dqde * dqdt[j][k])
+                                        dqde[i][k] -= (temp_dqdt * dpde[j][k] + temp_dqde * dqde[j][k])
+
+                # Sustitución hacia atrás
+                for i in range(numbuses, 0, -1):
+                    delang[i] = delp[i]
+                    dele[i] = delq[i]
+                    if i < numbuses:
+                        for j in range(i + 1, numbuses + 1):
+                            delang[i] -= (dpdt[i][j] * delang[j] + dpde[i][j] * dele[j])
+                            dele[i] -= (dqdt[i][j] * delang[j] + dqde[i][j] * dele[j])
+
+                # Actualización de voltajes
+                for i in range(1, numbuses + 1):
+                    ep_a[i] += delang[i]
+                    ep_m[i] *= (1.0 + dele[i])
+                    ec[i].r = ep_m[i] * math.cos(ep_a[i])
+                    ec[i].i = ep_m[i] * math.sin(ep_a[i])
+
+            # Verificar límites de reactiva si el error ya no es muy grande
+            if p_max_mismatch < 10.0 * max_mismatch_newton and q_max_mismatch < 10.0 * max_mismatch_newton:
+                check_gen_vars()
+
+            # Condición de parada (igual que el until del Pascal)
+            if iter_count > maxiter_newton:
+                print("No convergió en el número máximo de iteraciones.")
+                break
+            if p_max_mismatch < max_mismatch_newton and q_max_mismatch < max_mismatch_newton and no_var_limiting:
+                break
+
+        print("\nSolución alcanzada.")
+
+    # -------------------------------------------------------------------------
+    # Generación de archivo de salida detallado (igual que el Pascal)
+    # -------------------------------------------------------------------------
+    def file_solution():
+        nonlocal iter_count
+        filename = input("Nombre del archivo de salida (\".txt\"): ")
+        with open(filename, 'w') as out:
+            out.write("                                                                    \n")
+            out.write(f"Numero de iteracciones para llegar a la solucion! {iter_count}\n")
+            out.write("                                                                    \n")
+            out.write(f"file: {filename}\n")
+            out.write("\n")
+            out.write(f"{title1}\n")
+            out.write(f"{title2}\n")
+            out.write("\n")
+            out.write(f" Numero de Buses           = {numbuses}\n")
+            out.write(f" Numero de Lineas          = {numlines}\n")
+            out.write(f" Numero de Generadores     = {numgen}\n")
+            out.write(f" Numero de Transformadores = {numtran}\n")
+            out.write(f" Bus Swing y numero de bus = {swingbus}\n")
+            out.write(f" potencia base MVA         = {potbase:8.5f}\n")
+            out.write("\n")
+
+            # Datos de buses
+            out.write("\nBus Data\n\n")
+            out.write("Numero  Nombre     Carga        Carga      Voltage      Voltage     Voltaje   corriente   Tipo  \n")
+            out.write("Bus     Bus        Mw           Mvar      Limite Alto  Limite Bajo  base      base        Bus   \n")
+            out.write("------  -------  ----------  ----------  -----------  -----------  ---------  ---------  -------\n")
+            for busno in range(1, numbuses+1):
+                tipo = bustype[busno].upper() if bustype[busno] != 'swing' else 'SWING'
+                out.write(f"{busno:6}  {busname[busno]:7}  {potbase*pload[busno]:10.5f}  {potbase*qload[busno]:10.5f}  "
+                          f"{volt_high_limit[busno]:10.5f}  {volt_low_limit[busno]:10.5f}  "
+                          f"{volt_base[busno]:13.1f}  {amp_base[busno]:11.1f}  {tipo}\n")
+
+            # Datos de generadores
+            out.write("\nDatos de Generacion \n\n")
+            out.write("Numero     Mw        Esquema  Limite Alto Limite Bajo     \n")
+            out.write("Bus     Generacion   Voltaje     Mvar         Mvar        \n")
+            out.write("------  ----------  ---------  ---------   ---------      \n")
+            for i in range(1, numgen+1):
+                out.write(f"{genbusno[i]:6}  {potbase*pgen[i]:10.5f}  {vsched[i]:9.4f}  {qmax[i]:9.4f}  {qmin[i]:9.4f}\n")
+
+            # Datos de ramales
+            out.write("\nDatos de ramales\n\n")
+            out.write("Desde A      Ramal   Ramal   Carga de   Ramal   ipo de   Tap     Non-Tap    Tap    \n")
+            out.write("Bus   Bus      R       X     Linea    Lim. Mva   Ramal   Bus       Bus      Ratio  \n")
+            out.write("----  ----  ------  ------  --------  ---------  ------  -------  ------   -----   \n")
+            for i in range(1, numlines+1):
+                if frombus[i] < tobus[i]:
+                    out.write(f"{frombus[i]:4}  {tobus[i]:4}  {r[i]:6.4f}  {x[i]:6.4f}  {bcap[i]:8.6f}  {linelimit[i]:9.4f}    "
+                              f"{linetype[i]}  ")
+                    if linetype[i] == 'TRAN':
+                        j = tran_pointer[i]
+                        out.write(f"{tapbus[j]:4}  {nontapbus[j]:7}  {tapratio[j]:6.4f}")
+                    out.write("\n")
+            out.write("                                                                    \n")
+            out.write("                                                                    \n")
+            out.write("ahora se generaran las salidas de la corrida!,  listo!\n")
+
+            # Matriz Ybus
+            out.write("\n\nLos elementos de la matrix Y son:\n\n")
+            for i in range(1, numbuses+1):
+                for j in range(1, numbuses+1):
+                    out.write(f"y({i:2},{j:2}) = ({Y[i][j].r:8.4f}) + j({Y[i][j].i:8.4f})\n")
+            out.write("\n")
+
+            # Solución de flujo de potencia
+            out.write("\nSolucion de Flujo de Potencia:\n\n")
+            out.write(f"file: {filename}\n\n")
+            out.write(f"{title1}\n")
+            out.write(f"{title2}\n\n")
+            out.write("Desde Volt.  Volt.  Volt.     Mw      Mvar   Mw    Mvar    A     Mw      Mvar      I             Mva     \n")
+            out.write("Bus    PU    Ang.    Kv     Carga    Carga   Gen.   Gen.   Bus   Flujo   Flujo    Amp    f.p.    Flujo   \n")
+            out.write("---- ------ ------ -------- ------- ------- ------- ------- ---- ------- ------- ------- ------- ------- \n")
+
+            # Construir tabla doble de líneas (from->to y to->from) agrupada por bus origen
+            branches = []
+            for i in range(1, numlines+1):
+                branches.append( (frombus[i], tobus[i], r[i], x[i], bcap[i], linelimit[i], linetype[i], tran_pointer[i] ) )
+                branches.append( (tobus[i], frombus[i], r[i], x[i], bcap[i], linelimit[i], linetype[i], tran_pointer[i] ) )
+            branches.sort(key=lambda b: b[0])
+
+            # Totales
+            pgen_total = 0.0
+            qgen_total = 0.0
+            for i in range(1, numgen+1):
+                j = genbusno[i]
+                if bustype[j] == 'swing':
+                    pgen[i] = p_net_inj[j] + pload[j]
+                    qgen[i] = q_net_inj[j] + qload[j]
+                else:
+                    qgen[i] = q_net_inj[j] + qload[j]
+                pgen_total += pgen[i]
+                qgen_total += qgen[i]
+            pload_total = sum(pload[1:numbuses+1])
+            qload_total = sum(qload[1:numbuses+1])
+
+            total_i2r = 0.0
+            total_i2x = 0.0
+            total_charging = 0.0
+
+            prev_fbus = -1
+            for bran in branches:
+                fbus, tbus, br_r, br_x, br_b, br_lim, br_typ, br_tp = bran
+                if fbus != prev_fbus:
+                    out.write(f"\n{fbus:4} {ep_m[fbus]:6.4f} {math.degrees(ep_a[fbus]):6.3f} "
+                              f"{0.001*volt_base[fbus]*ep_m[fbus]:8.1f} "
+                              f"{potbase*pload[fbus]:7.2f} {potbase*qload[fbus]:7.2f} ")
+                    if bustype[fbus] in ('gen_reg','gen_highvar','gen_lowvar','swing'):
+                        idx_gen = next(k for k in range(1,numgen+1) if genbusno[k]==fbus)
+                        out.write(f"{potbase*pgen[idx_gen]:7.2f} {potbase*qgen[idx_gen]:7.2f} ")
+                    out.write("\n")
+                    prev_fbus = fbus
+
+                volt_diff = ec[fbus] - ec[tbus]
+                line_current = volt_diff * Y[fbus][tbus]
+                if fbus < tbus:
+                    ymag = Y[fbus][tbus].abs()
+                    line_r = -Y[fbus][tbus].r / (ymag**2)
+                    line_x =  Y[fbus][tbus].i / (ymag**2)
+                    total_i2r += line_r * (line_current.abs()**2)
+                    total_i2x += line_x * (line_current.abs()**2)
+
+                charging = Complex(0.0, br_b)
+                charging_current = ec[fbus] * charging
+                line_current = line_current - charging_current
+
+                line_current_conj = line_current.conj()
+                flow = line_current_conj * ec[fbus]
+                mva = flow.abs()
+                corriente = line_current_conj.abs()
+                fp = abs(flow.r) / mva if mva > 1e-12 else 0.0
+
+                out.write(f"{'':70}{tbus:4} ")
+                out.write(f"{potbase*flow.r:7.2f} {potbase*flow.i:7.2f} ")
+                out.write(f"{amp_base[fbus]*corriente:7.2f} {fp:7.2f} {potbase*mva:7.2f}\n")
+
+                total_charging += br_b * (ec[fbus].abs()**2)
+
+            out.write("\n\n")
+            out.write(f"  Mw generacion                 = {potbase*pgen_total:7.2f}\n")
+            out.write(f"  Mvar generacion               = {potbase*qgen_total:7.2f}\n")
+            out.write(f"  Mw Carga                      = {potbase*pload_total:7.2f}\n")
+            out.write(f"  Mvar Carga                    = {potbase*qload_total:7.2f}\n")
+            out.write(f"  Total I2R Mw perdidas         = {potbase*total_i2r:7.2f}\n")
+            out.write(f"  Total I2X Mvar perdidas       = {potbase*total_i2x:7.2f}\n")
+            out.write(f"  Total de carga en Mvar        = {potbase*total_charging:7.2f}\n")
+
+        print(f"Resultados guardados en {filename}")
+        time.sleep(1)
+
+    # -------------------------------------------------------------------------
+    # Menú del módulo
+    # -------------------------------------------------------------------------
+    display_module_banner()  # <-- NUEVO: muestra el letrero al entrar
+    datainput()              # Pedir el archivo inmediatamente (como en Pascal)
+    while True:
+        clear_screen()
+        print("1. Resolver flujos de Potencia (Newton‑Raphson)")
+        print("2. Cambiar datos de entrada (no implementado en esta versión)")
+        print("3. Generar archivo de salida")
+        print("4. Recargar archivo (nuevo caso)")
+        print("5. Salir")
+        op = input("Opción: ")
+        if op == '1':
+            newton_solution()
+        elif op == '2':
+            print("Cambio de parámetros no disponible.")
+            time.sleep(1)
+        elif op == '3':
+            file_solution()
+        elif op == '4':
+            datainput()
+        elif op == '5':
+            break
+        else:
+            print("Opción inválida.")
+            time.sleep(1)
+
+# -----------------------------------------------------------------------------
+# MÓDULO 5: Corrección de Factor de Potencia (Capacitores)
+# -----------------------------------------------------------------------------
+def run_power_factor_corrector():
+    casos = [None] * MAX_CASOS_FP
+    contador = 0
+    nombre_archivo = 'ResCapacitor.TXT'
+
+    def tan_del_arcos(fp):
+        if 0 < fp < 1:
+            return math.sqrt(1 - fp**2) / fp
+        return 0.0
+
+    def realizar_calculo():
+        nonlocal contador
+        clear_screen()
+        draw_header('Cálculo de Corrección de Factor de Potencia')
+        desc = input('Descripción del sistema: ')
+        try:
+            p_act = float(input('Potencia Activa (P) en kW: '))
+            fp_ini = float(input('Factor de Potencia Inicial (cos φ1): '))
+            fp_corr = float(input('Factor de Potencia Deseado (cos φ2): '))
+        except ValueError:
+            print("Error en los datos.")
+            input("Presione una tecla...")
+            return
+        if fp_ini >= fp_corr or fp_ini <= 0 or fp_corr > 1:
+            print("Error: valores de FP no válidos.")
+            input("Presione una tecla...")
+            return
+        tan_ini = tan_del_arcos(fp_ini)
+        tan_fin = tan_del_arcos(fp_corr)
+        qc = p_act * (tan_ini - tan_fin)
+        print(f"\nPotencia Reactiva del capacitor (Qc): {qc:.2f} kVAr")
+        if contador < MAX_CASOS_FP:
+            casos[contador] = {
+                'descripcion': desc,
+                'p_activa': p_act,
+                'fp_inicial': fp_ini,
+                'fp_corregido': fp_corr,
+                'qc': qc
+            }
+            contador += 1
+            print(f"Cálculo almacenado (Caso #{contador}).")
+        else:
+            print("Lista llena.")
+        input("Presione una tecla...")
+
+    def mostrar_casos():
+        clear_screen()
+        draw_header('Casos de Corrección Almacenados')
+        if contador == 0:
+            print("No hay casos.")
+        else:
+            for i in range(contador):
+                c = casos[i]
+                print(f"----- CASO #{i+1} -----")
+                print(f" Descripción: {c['descripcion']}")
+                print(f" P: {c['p_activa']:.2f} kW")
+                print(f" FP: {c['fp_inicial']:.2f} -> {c['fp_corregido']:.2f}")
+                print(f" Qc: {c['qc']:.2f} kVAr\n")
+        input("Presione una tecla...")
+
+    def generar_archivo():
+        clear_screen()
+        draw_header('Generación de Reporte')
+        if contador == 0:
+            print("No hay casos.")
+        else:
+            with open(nombre_archivo, 'w') as f:
+                f.write("REPORTE DE CORRECCIÓN DE FACTOR DE POTENCIA\n")
+                for i in range(contador):
+                    c = casos[i]
+                    f.write(f"CASO #{i+1}\n")
+                    f.write(f" Descripción: {c['descripcion']}\n")
+                    f.write(f" Qc: {c['qc']:.2f} kVAr\n\n")
+            print(f"Archivo {nombre_archivo} generado.")
+        input("Presione una tecla...")
+
+    while True:
+        clear_screen()
+        draw_header('Corrección de Factor de Potencia')
+        print("1. Realizar un nuevo cálculo")
+        print("2. Ver todos los casos almacenados")
+        print("3. Generar archivo de reporte")
+        print("S. Salir al Menú Principal")
+        op = input("Seleccione una opción: ").upper()
+        if op == '1':
+            realizar_calculo()
+        elif op == '2':
+            mostrar_casos()
+        elif op == '3':
+            generar_archivo()
+        elif op == 'S':
+            break
+        else:
+            print("Opción inválida.")
+            time.sleep(1)
+
+# -----------------------------------------------------------------------------
+# PANTALLA DE INICIO MEJORADA
+# -----------------------------------------------------------------------------
+def splash():
+    """Portada mejorada con torre y barra de carga."""
+    clear_screen()
+    print(f"{'='*80}")
+    print(f"{'ANALIZADOR DE SISTEMAS ELÉCTRICOS DE POTENCIA':^80}")
+    print(f"{'Versión 2.0 (Python)':^80}")
+    print(f"{'='*80}")
+    print("                █████████████████    ")
+    print("                ██   ╔═══╗   ██    ")
+    print("                ██ ══╝   ╚══ ██    ")
+    print("           ───────o───────   ██   ██    ")
+    print("           ────o───o────   ██    ██    ")
+    print("               /'\\   /'\\   ")
+    print("               │ │   │ │   ")
+    print("               │ │   │ │   ")
+    print("               ├─┘   └─┤   ")
+    print("               │       │   ")
+    print("               └───────┘   ")
+    print()
+    print("      *** C A R G A N D O   S U I T E ***      ")
+    for i in range(21):
+        bar = '█' * i + '░' * (20-i)
+        print(f"\r        [{bar}] {i*5}%", end='')
+        time.sleep(0.02)
+    print("\n")
+    time.sleep(1.0)
+
+# -----------------------------------------------------------------------------
+# PROGRAMA PRINCIPAL
+# -----------------------------------------------------------------------------
+def main():
+    splash()
+    while True:
+        clear_screen()
+        print(f"{'='*80}")
+        print(f"{'MENÚ PRINCIPAL':^80}")
+        print(f"{'='*80}")
+        print(" [1] Calculadora de Impedancias en Por Unidad (p.u.)")
+        print(" [2] Calculadora de Números Complejos")
+        print(" [3] Analizador de Cortocircuito Trifásico")
+        print(" [4] Analizador de Flujo de Potencia")
+        print(" [5] Corrección de Factor de Potencia (Capacitores)")
+        print(" [S] Salir del Programa")
+        op = input("Seleccione el módulo a ejecutar: ").upper()
+        if op == '1':
+            run_per_unit_calculator()
+        elif op == '2':
+            run_complex_calculator()
+        elif op == '3':
+            run_short_circuit_analyzer()
+        elif op == '4':
+            run_power_flow_analyzer()
+        elif op == '5':
+            run_power_factor_corrector()
+        elif op == 'S':
+            break
+        else:
+            print("Opción no válida. Presione una tecla.")
+            input()
+
+    print("Fin del programa. Gracias.")
+    input()
+
+if __name__ == "__main__":
+    main()
