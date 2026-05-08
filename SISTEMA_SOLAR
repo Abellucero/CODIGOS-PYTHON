@@ -1,0 +1,245 @@
+import numpy as np
+import matplotlib.pyplot as plt
+from matplotlib.animation import FuncAnimation
+from mpl_toolkits.mplot3d import Axes3D
+
+# --- PARÁMETROS DE SIMULACIÓN (AJUSTABLES) ---
+DT = 86400                 # 1 día en segundos
+SIMULATION_YEARS = 165     # Duración total (una órbita de Neptuno)
+NUM_STEPS = int(SIMULATION_YEARS * 365.25 * 24 * 3600 / DT)
+
+# Constantes físicas
+G = 6.67430e-11
+VEL_LUZ = 299792458
+
+GR_ENABLED = True          # Activar corrección relativista
+
+# Parámetros de animación
+FRAME_SKIP = 365           # ~1 frame por año
+ANIMATION_INTERVAL = 20    # ms entre frames
+# ------------------------------------------
+
+class CuerpoCeleste:
+    def __init__(self, nombre, masa, radio, color, posicion_inicial, velocidad_inicial):
+        self.nombre = nombre
+        self.masa = masa
+        self.radio = radio
+        self.color = color
+        self.posicion = np.array(posicion_inicial, dtype=float)
+        self.velocidad = np.array(velocidad_inicial, dtype=float)
+        self.historial_posiciones = []
+
+class Planeta(CuerpoCeleste):
+    def __init__(self, nombre, masa, radio, color, a, e, i, Omega, omega, M0, cuerpo_central):
+        r_peri = a * (1 - e)
+        v_peri = np.sqrt(G * cuerpo_central.masa * (2/r_peri - 1/a))
+        pos_orb = np.array([r_peri, 0.0, 0.0])
+        vel_orb = np.array([0.0, v_peri, 0.0])
+        # Rotaciones 3D
+        pos_orb = rotar_z(pos_orb, omega)
+        vel_orb = rotar_z(vel_orb, omega)
+        pos_orb = rotar_x(pos_orb, i)
+        vel_orb = rotar_x(vel_orb, i)
+        pos_orb = rotar_z(pos_orb, Omega)
+        vel_orb = rotar_z(vel_orb, Omega)
+        posicion = cuerpo_central.posicion + pos_orb
+        velocidad = cuerpo_central.velocidad + vel_orb
+        super().__init__(nombre, masa, radio, color, posicion, velocidad)
+
+def rotar_x(vec, ang):
+    R = np.array([[1, 0, 0],
+                  [0, np.cos(ang), -np.sin(ang)],
+                  [0, np.sin(ang), np.cos(ang)]])
+    return R @ vec
+
+def rotar_z(vec, ang):
+    R = np.array([[np.cos(ang), -np.sin(ang), 0],
+                  [np.sin(ang), np.cos(ang), 0],
+                  [0, 0, 1]])
+    return R @ vec
+
+class Sol(CuerpoCeleste):
+    def __init__(self, masa, radio, color, posicion_inicial):
+        super().__init__("Sol", masa, radio, color, posicion_inicial, [0.0, 0.0, 0.0])
+
+def aceleracion_gravitatoria(cuerpo, otros_cuerpos, gr_activado):
+    a_total = np.zeros(3)
+    for otro in otros_cuerpos:
+        if otro is cuerpo:
+            continue
+        r_vec = cuerpo.posicion - otro.posicion
+        r = np.linalg.norm(r_vec)
+        if r < 1e3:
+            continue
+        a_newton = -G * otro.masa * r_vec / r**3
+        a_total += a_newton
+        if gr_activado and otro.nombre == "Sol":
+            v = cuerpo.velocidad
+            v2 = np.dot(v, v)
+            r_dot_v = np.dot(r_vec, v)
+            a_gr = (G * otro.masa / (VEL_LUZ**2 * r**3)) * (
+                (4 * G * otro.masa / r - v2) * r_vec + 4 * r_dot_v * v
+            )
+            a_total += a_gr
+    return a_total
+
+# --- INICIALIZACIÓN DE CUERPOS ---
+sol = Sol(1.989e30, 6.9634e8, 'yellow', [0.0, 0.0, 0.0])
+
+mercurio = Planeta("Mercurio", 3.285e23, 2.439e6, 'gray',
+                   a=5.7909e10, e=0.2056, i=np.radians(7.00),
+                   Omega=np.radians(48.33), omega=np.radians(29.12), M0=0.0, cuerpo_central=sol)
+venus = Planeta("Venus", 4.867e24, 6.051e6, 'orange',
+                a=1.0821e11, e=0.0067, i=np.radians(3.39),
+                Omega=np.radians(76.68), omega=np.radians(55.19), M0=0.0, cuerpo_central=sol)
+tierra = Planeta("Tierra", 5.972e24, 6.371e6, 'blue',
+                 a=1.4960e11, e=0.0167, i=np.radians(0.00),
+                 Omega=np.radians(-11.26), omega=np.radians(114.21), M0=0.0, cuerpo_central=sol)
+marte = Planeta("Marte", 6.39e23, 3.389e6, 'red',
+                a=2.2794e11, e=0.0934, i=np.radians(1.85),
+                Omega=np.radians(49.58), omega=np.radians(286.54), M0=0.0, cuerpo_central=sol)
+jupiter = Planeta("Júpiter", 1.898e27, 6.9911e7, 'tan',
+                  a=7.7857e11, e=0.0489, i=np.radians(1.303),
+                  Omega=np.radians(100.46), omega=np.radians(275.07), M0=0.0, cuerpo_central=sol)
+saturno = Planeta("Saturno", 5.683e26, 5.8232e7, 'gold',
+                  a=1.4335e12, e=0.0565, i=np.radians(2.485),
+                  Omega=np.radians(113.64), omega=np.radians(336.01), M0=0.0, cuerpo_central=sol)
+urano = Planeta("Urano", 8.681e25, 2.5362e7, 'lightblue',
+                a=2.8725e12, e=0.0457, i=np.radians(0.772),
+                Omega=np.radians(73.99), omega=np.radians(96.54), M0=0.0, cuerpo_central=sol)
+neptuno = Planeta("Neptuno", 1.024e26, 2.4622e7, 'darkblue',
+                  a=4.4951e12, e=0.0113, i=np.radians(1.769),
+                  Omega=np.radians(131.79), omega=np.radians(265.65), M0=0.0, cuerpo_central=sol)
+pluton = Planeta("Plutón", 1.303e22, 1.188e6, 'brown',
+                 a=5.9064e12, e=0.2488, i=np.radians(17.16),
+                 Omega=np.radians(110.30), omega=np.radians(113.76), M0=0.0, cuerpo_central=sol)
+
+luna = Planeta("Luna", 7.342e22, 1.737e6, 'lightgray',
+               a=3.844e8, e=0.0549, i=np.radians(5.145),
+               Omega=np.radians(125.08), omega=np.radians(318.15), M0=0.0, cuerpo_central=tierra)
+
+cuerpos_moviles = [mercurio, venus, tierra, marte, jupiter, saturno, urano, neptuno, pluton, luna]
+todos_los_cuerpos = [sol] + cuerpos_moviles
+
+print(f"Simulando {SIMULATION_YEARS} años con paso de 1 día...")
+print(f"Total de pasos: {NUM_STEPS}")
+print("Cuerpos:", [c.nombre for c in todos_los_cuerpos])
+print("Relatividad General:", "Activada" if GR_ENABLED else "Desactivada")
+
+# --- SIMULACIÓN (RK4) ---
+for step in range(NUM_STEPS):
+    pos_ini = [c.posicion.copy() for c in cuerpos_moviles]
+    vel_ini = [c.velocidad.copy() for c in cuerpos_moviles]
+    
+    def calc_a(lst):
+        return [aceleracion_gravitatoria(c, todos_los_cuerpos, GR_ENABLED) for c in lst]
+    
+    k1_a = calc_a(cuerpos_moviles)
+    k1_v = [c.velocidad for c in cuerpos_moviles]
+    
+    for i, c in enumerate(cuerpos_moviles):
+        c.posicion = pos_ini[i] + 0.5*DT*k1_v[i]
+        c.velocidad = vel_ini[i] + 0.5*DT*k1_a[i]
+    k2_a = calc_a(cuerpos_moviles)
+    k2_v = [c.velocidad for c in cuerpos_moviles]
+    
+    for i, c in enumerate(cuerpos_moviles):
+        c.posicion = pos_ini[i] + 0.5*DT*k2_v[i]
+        c.velocidad = vel_ini[i] + 0.5*DT*k2_a[i]
+    k3_a = calc_a(cuerpos_moviles)
+    k3_v = [c.velocidad for c in cuerpos_moviles]
+    
+    for i, c in enumerate(cuerpos_moviles):
+        c.posicion = pos_ini[i] + DT*k3_v[i]
+        c.velocidad = vel_ini[i] + DT*k3_a[i]
+    k4_a = calc_a(cuerpos_moviles)
+    k4_v = [c.velocidad for c in cuerpos_moviles]
+    
+    for i, c in enumerate(cuerpos_moviles):
+        c.posicion = pos_ini[i] + (DT/6.0)*(k1_v[i] + 2*k2_v[i] + 2*k3_v[i] + k4_v[i])
+        c.velocidad = vel_ini[i] + (DT/6.0)*(k1_a[i] + 2*k2_a[i] + 2*k3_a[i] + k4_a[i])
+        c.historial_posiciones.append(c.posicion.copy())
+    
+    if step % max(1, NUM_STEPS//20) == 0:
+        print(f"Progreso: {100*step/NUM_STEPS:.1f}%")
+
+print("Simulación completada. Preparando visualización...")
+
+# --- PREPARAR DATOS PARA ANIMACIÓN ---
+frame_indices = range(0, NUM_STEPS, FRAME_SKIP)
+num_frames = len(frame_indices)
+
+posiciones_anim = []
+for cuerpo in cuerpos_moviles:
+    hist = np.array(cuerpo.historial_posiciones)
+    posiciones_anim.append(hist[list(frame_indices)])
+
+# --- CONFIGURAR FIGURA 3D ---
+fig = plt.figure(figsize=(18, 12))
+ax = fig.add_subplot(111, projection='3d')
+
+# Sol
+ax.scatter(*sol.posicion, color=sol.color, s=500, label='Sol', edgecolors='black')
+
+# Tamaños de puntos diferenciados
+tamanos = {
+    'Mercurio': 6, 'Venus': 6, 'Tierra': 7, 'Marte': 7,
+    'Júpiter': 12, 'Saturno': 12, 'Urano': 11, 'Neptuno': 11, 'Plutón': 9, 'Luna': 4
+}
+
+puntos = []
+estelas = []
+for cuerpo in cuerpos_moviles:
+    sz = tamanos.get(cuerpo.nombre, 6)
+    punto, = ax.plot([], [], [], 'o', color=cuerpo.color, markersize=sz, label=cuerpo.nombre)
+    linea, = ax.plot([], [], [], '-', color=cuerpo.color, linewidth=1.0, alpha=0.6)
+    puntos.append(punto)
+    estelas.append(linea)
+
+# Configurar ejes y aspecto
+ax.set_xlabel('X (m)')
+ax.set_ylabel('Y (m)')
+ax.set_zlabel('Z (m)')
+ax.set_title(f'Sistema Solar Completo – Relatividad: {"Sí" if GR_ENABLED else "No"} – {SIMULATION_YEARS} años')
+ax.legend(loc='upper right', bbox_to_anchor=(1.25, 1.0))
+ax.grid(True)
+
+# Escala adecuada para ver hasta Neptuno
+lim = 5.5e12
+ax.set_xlim(-lim, lim)
+ax.set_ylim(-lim, lim)
+ax.set_zlim(-lim, lim)
+ax.set_box_aspect([1,1,1])  # Relación de aspecto 1:1:1
+
+# Vista inicial amplia
+ax.view_init(elev=20, azim=-60)
+
+# Texto de tiempo
+tiempo_texto = ax.text2D(0.02, 0.95, '', transform=ax.transAxes, fontsize=12)
+
+def actualizar(frame):
+    idx_real = frame_indices[frame]
+    tiempo_seg = idx_real * DT
+    años = tiempo_seg / (365.25 * 24 * 3600)
+    tiempo_texto.set_text(f'Tiempo: {años:.1f} años')
+    
+    for i, cuerpo in enumerate(cuerpos_moviles):
+        x, y, z = posiciones_anim[i][frame]
+        puntos[i].set_data([x], [y])
+        puntos[i].set_3d_properties([z])
+        
+        # Estela acumulada hasta el frame actual
+        x_trail = posiciones_anim[i][:frame+1, 0]
+        y_trail = posiciones_anim[i][:frame+1, 1]
+        z_trail = posiciones_anim[i][:frame+1, 2]
+        estelas[i].set_data(x_trail, y_trail)
+        estelas[i].set_3d_properties(z_trail)
+    
+    return puntos + estelas + [tiempo_texto]
+
+ani = FuncAnimation(fig, actualizar, frames=num_frames,
+                    interval=ANIMATION_INTERVAL, blit=False, repeat=True)
+
+print("Animación lista. Usa el ratón para rotar/zoom.")
+plt.tight_layout()
+plt.show()
